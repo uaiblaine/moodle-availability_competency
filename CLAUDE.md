@@ -72,7 +72,8 @@ tests/                   condition, frontend, observer, Bootstrap class and
 mutations/gates.conf     mutation spec of the readiness and credit guards
 ```
 
-`lang/pt_br` is export-ignored: only English ships, translations reach sites through AMOS.
+`lang/pt_br` ships in GitHub downloads and release zips; the plugins directory's
+English-only package comes from `mdl release-check --marketplace`.
 Files adapted from availability_cohort and availability_competencies keep their holders'
 `@copyright` lines; `tests/upstream_credits_test.php` lists them, so add a file there when
 adapting more code.
