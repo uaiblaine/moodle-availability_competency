@@ -21,3 +21,4 @@
 /.mdlshield          export-ignore
 /lang/pt_br          export-ignore
 /mutations           export-ignore
+/.camp                export-ignore

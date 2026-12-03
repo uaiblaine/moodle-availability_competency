@@ -1,0 +1,43 @@
+# CAMP listing (camp-registry.org): read with its screenshots from git at each `v*` tag.
+# Validate with `mdl camp lint`; the screenshots block is rewritten by `mdl shots` from
+# docs/screenshots/shots.json. Template: moodle-dev/templates/camp/listing.yml.
+name: Restriction by competency
+summary: Restrict an activity or a course section until the learner is proficient, in the course or site-wide, in a competency.
+description: |
+  An availability condition for Moodle that lets a teacher release an activity, a resource or a
+  whole section only to learners who have reached proficiency in a competency. Each restriction
+  names one competency and one of four requirements: proficient in this course, proficient
+  globally, or the opposite of either. Core's own conditions cannot gate by competency.
+
+  - **Course or global scope**: "In this course" reads the learner's rating in the course the
+    item belongs to; "Global" reads the site-wide rating, whichever course, learning plan or
+    evidence of prior learning it came from.
+  - **Ratings are read as stored**: a rating keeps counting after the competency is unlinked,
+    the course is moved or competencies are disabled; a deleted competency counts as not proficient.
+  - **Backup and restore** remap the competency through core's competency mapping and the restore
+    log names any that cannot be mapped.
+  - **Optional cleanup**: the setting "Clean up restrictions on competency deletion" (off by
+    default) queues an ad hoc task that removes conditions that can never be met again.
+  - **Command line report** (`cli/report_conditions.php`, read-only) lists restrictions whose
+    competency is missing, deleted or no longer linked to the course.
+
+  Requires Moodle 4.5 or later (tested up to 5.3) and competencies enabled on the site; a
+  competency must be linked to the course before it can be chosen. No dependency on another
+  plugin and no external service. Capabilities: none added; whoever can edit an item's
+  restrictions can add this one. Data: no database tables and no personal data of its own. Each
+  restriction is stored by core in the `availability` column of the item, and the setting in
+  `config_plugins`. Learners' ratings are read from core's competency tables and held in PHP
+  memory for at most 60 seconds, never written.
+labels:
+  - fully-free
+links:
+  docs: https://github.com/uaiblaine/moodle-availability_competency#readme
+  issues: https://github.com/uaiblaine/moodle-availability_competency/issues
+  changelog: https://github.com/uaiblaine/moodle-availability_competency/blob/main/CHANGELOG.md
+screenshots:
+  - path: docs/screenshots/camp/01-restriction-editor.png
+    caption: "The restriction editor on an assignment: a competency condition requires proficiency in Source evaluation in this course"
+  - path: docs/screenshots/camp/02-student-locked.png
+    caption: "The course page for a learner with no rating yet: both restricted assignments show what they still require"
+  - path: docs/screenshots/camp/03-student-open.png
+    caption: "The same page for a learner rated proficient in Source evaluation: that assignment is open"

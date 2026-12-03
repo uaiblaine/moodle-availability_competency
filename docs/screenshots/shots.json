@@ -1,0 +1,39 @@
+[
+  {
+    "name": "restriction-editor",
+    "user": "acdemo.teacher",
+    "theme": "boost",
+    "url": "/course/modedit.php?update=852",
+    "caption": "The restriction editor on an assignment: a competency condition requires proficiency in Source evaluation in this course",
+    "camp": true,
+    "actions": [
+      {
+        "click": "a.collapseexpand"
+      },
+      {
+        "wait": 1500
+      }
+    ],
+    "viewport": "1440x900",
+    "clip": "#id_availabilityconditionsheadercontainer",
+    "pad": 60
+  },
+  {
+    "name": "student-locked",
+    "user": "acdemo.s02",
+    "theme": "boost",
+    "url": "/course/view.php?id=183",
+    "caption": "The course page for a learner with no rating yet: both restricted assignments show what they still require",
+    "camp": true,
+    "viewport": "1440x1300"
+  },
+  {
+    "name": "student-open",
+    "user": "acdemo.s01",
+    "theme": "boost",
+    "url": "/course/view.php?id=183",
+    "caption": "The same page for a learner rated proficient in Source evaluation: that assignment is open",
+    "camp": true,
+    "viewport": "1440x1300"
+  }
+]
