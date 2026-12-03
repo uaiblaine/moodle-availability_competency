@@ -20,3 +20,4 @@
 /phpcs.xml            export-ignore
 /.mdlshield          export-ignore
 /mutations           export-ignore
+/.camp                export-ignore
