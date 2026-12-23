@@ -28,14 +28,18 @@ namespace availability_competency;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class observer {
+    /** @var int Times an item is worked out again when somebody else keeps changing it, before it is left as it is. */
+    protected const WRITE_ATTEMPTS = 3;
+
     /**
      * Queues the removal of the conditions on a deleted competency that can never be met again, if enabled.
      *
      * Nobody counts as proficient in a deleted competency, so a condition requiring proficiency in it could
-     * never be met again ({@see self::remove_competency_from_tree()} has the exact rule). Core fires this event
+     * never be met again ({@see self::remove_competencies_from_tree()} has the exact rule). Core fires this event
      * once per removed competency, after the deletion is committed, including the competency's descendants and
-     * every competency of a deleted framework. Each removal scans every activity and section of the site, so
-     * it runs in an ad hoc task rather than in the request that deleted the competency.
+     * every competency of a deleted framework. The removal scans every activity and section of the site, so
+     * it runs in an ad hoc task rather than in the request that deleted the competency, and the first task
+     * to run cleans up after every deletion still waiting in the queue.
      *
      * @param \core\event\competency_deleted $event The competency_deleted event.
      * @return void
@@ -67,15 +71,16 @@ class observer {
     }
 
     /**
-     * Removes the conditions on a deleted competency that can never be met again, in all course modules and sections.
+     * Removes the conditions on deleted competencies that can never be met again, in all course modules and sections.
      *
      * Run by {@see task\remove_deleted_competency}, which logs what this returns.
      *
-     * @param int $competencyid The ID of the deleted competency.
+     * @param int[] $competencyids The IDs of the deleted competencies.
      * @return array One object per item changed: table ('course_modules' or 'course_sections'), id, courseid,
-     *     before (the previous availability JSON) and after (the new JSON, or null when no restriction is left).
+     *     before (the previous availability JSON), after (the new JSON, or null when no restriction is left) and
+     *     left (true for an item that kept being changed by somebody else, so that nothing was written to it).
      */
-    public static function remove_competency_from_availability(int $competencyid): array {
+    public static function remove_competencies_from_availability(array $competencyids): array {
         global $DB;
 
         $changes = [];
@@ -94,32 +99,10 @@ class observer {
             );
 
             foreach ($recordset as $record) {
-                $tree = json_decode($record->availability);
-
-                if ($tree === null || !isset($tree->c) || !is_array($tree->c)) {
-                    continue;
+                $change = self::remove_competencies_from_item($table, $record, $competencyids);
+                if ($change !== null) {
+                    $changes[] = $change;
                 }
-
-                if (!self::remove_competency_from_tree($tree, $competencyid)) {
-                    continue;
-                }
-
-                // An item left without restrictions stores null, as \core_availability\info::update_after_restore() does.
-                if (empty($tree->c)) {
-                    $newvalue = null;
-                } else {
-                    $newvalue = json_encode($tree);
-                }
-
-                $DB->set_field($table, 'availability', $newvalue, ['id' => $record->id]);
-
-                $changes[] = (object)[
-                    'table' => $table,
-                    'id' => (int)$record->id,
-                    'courseid' => (int)$record->courseid,
-                    'before' => $record->availability,
-                    'after' => $newvalue,
-                ];
             }
             $recordset->close();
         }
@@ -132,6 +115,78 @@ class observer {
         }
 
         return $changes;
+    }
+
+    /**
+     * Removes the conditions from one item, starting again from its current restriction when somebody else changes it.
+     *
+     * Core has no lock on a restriction, and the scan reads it long before this writes it. The write
+     * therefore only replaces the very restriction the new one was worked out from.
+     *
+     * @param string $table The item's table, 'course_modules' or 'course_sections'.
+     * @param \stdClass $record The item as the scan read it: id, courseid and availability.
+     * @param int[] $competencyids The IDs of the deleted competencies.
+     * @return \stdClass|null The change, as remove_competencies_from_availability() returns it, or null when the
+     *     item needs none.
+     */
+    protected static function remove_competencies_from_item(string $table, \stdClass $record, array $competencyids): ?\stdClass {
+        $change = (object)[
+            'table' => $table,
+            'id' => (int)$record->id,
+            'courseid' => (int)$record->courseid,
+            'before' => $record->availability,
+            'after' => null,
+            'left' => false,
+        ];
+
+        for ($attempt = 0; $attempt < self::WRITE_ATTEMPTS; $attempt++) {
+            $tree = json_decode($change->before);
+            if ($tree === null || !isset($tree->c) || !is_array($tree->c)) {
+                return null;
+            }
+            if (!self::remove_competencies_from_tree($tree, $competencyids)) {
+                return null;
+            }
+
+            // An item left without restrictions stores null, as \core_availability\info::update_after_restore() does.
+            $change->after = empty($tree->c) ? null : json_encode($tree);
+
+            $current = static::replace_availability($table, $change->id, $change->before, $change->after);
+            if ($current === $change->after) {
+                return $change;
+            }
+            if ($current === null || $current === false) {
+                // Somebody else removed the restriction, or the item itself.
+                return null;
+            }
+            $change->before = $current;
+        }
+
+        $change->after = $change->before;
+        $change->left = true;
+        return $change;
+    }
+
+    /**
+     * Replaces an item's restriction, only if it still is the one the new restriction was worked out from.
+     *
+     * The comparison is binary: MariaDB's default collation takes restrictions differing only in case for the same.
+     *
+     * @param string $table The item's table, 'course_modules' or 'course_sections'.
+     * @param int $id The item's ID.
+     * @param string $before The availability JSON that was read.
+     * @param string|null $after The new availability JSON, or null for no restriction.
+     * @return string|null|false What the item holds now: $after when it was replaced, somebody else's restriction
+     *     when it was not, or false when the item is gone.
+     */
+    protected static function replace_availability(string $table, int $id, string $before, ?string $after) {
+        global $DB;
+
+        $unchanged = $DB->sql_equal('availability', '?');
+        $DB->set_field_select($table, 'availability', $after, "id = ? AND {$unchanged}", [$id, $before]);
+
+        // The update does not say whether it matched. If it did, the row is locked until the commit and this reads it back.
+        return $DB->get_field($table, 'availability', ['id' => $id]);
     }
 
     /**
@@ -154,23 +209,23 @@ class observer {
      * tree is reported as unchanged so that the caller does not write it back.
      *
      * @param \stdClass $tree The root tree, holding a list of children in its c property.
-     * @param int $competencyid The ID of the deleted competency.
+     * @param int[] $competencyids The IDs of the deleted competencies.
      * @return bool True if the tree was changed (and verified), false otherwise.
      */
-    protected static function remove_competency_from_tree(\stdClass $tree, int $competencyid): bool {
+    protected static function remove_competencies_from_tree(\stdClass $tree, array $competencyids): bool {
         // A deep copy for the check: clone would share the child objects that the removal changes in place.
         $original = json_decode(json_encode($tree));
 
         // Core evaluates the root with $not = false.
-        $changed = self::remove_competency_from_tree_recursive($tree, $competencyid, false);
+        $changed = self::remove_competencies_from_tree_recursive($tree, $competencyids, false);
 
         if (!$changed) {
             return false;
         }
 
-        if (!self::verify_competency_removal($original, $tree, $competencyid)) {
+        if (!self::verify_competency_removal($original, $tree, $competencyids)) {
             debugging(
-                'The availability tree manipulation after the deletion of competency ' . $competencyid
+                'The availability tree manipulation after the deletion of competencies ' . implode(', ', $competencyids)
                     . ' could not be verified and was therefore skipped. This is a bug in availability_competency'
                     . ' and should be reported.',
                 DEBUG_DEVELOPER
@@ -182,14 +237,14 @@ class observer {
     }
 
     /**
-     * Recursive worker of remove_competency_from_tree(), which describes the rules it applies.
+     * Recursive worker of remove_competencies_from_tree(), which describes the rules it applies.
      *
      * @param \stdClass $tree The (sub)tree node to process, holding a list of children in its c property.
-     * @param int $competencyid The ID of the deleted competency.
+     * @param int[] $competencyids The IDs of the deleted competencies.
      * @param bool $not The negation core passes to this node, true when an odd number of negated operators lie above it.
      * @return bool True if the tree was changed, false otherwise.
      */
-    protected static function remove_competency_from_tree_recursive(\stdClass $tree, int $competencyid, bool $not): bool {
+    protected static function remove_competencies_from_tree_recursive(\stdClass $tree, array $competencyids, bool $not): bool {
         if (!isset($tree->c) || !is_array($tree->c)) {
             return false;
         }
@@ -203,13 +258,13 @@ class observer {
         $newshowc = [];
         foreach ($tree->c as $index => $child) {
             if (isset($child->c)) {
-                if (self::remove_competency_from_tree_recursive($child, $competencyid, $childnot)) {
+                if (self::remove_competencies_from_tree_recursive($child, $competencyids, $childnot)) {
                     $changed = true;
                     if (empty($child->c)) {
                         continue;
                     }
                 }
-            } else if (self::is_unmeetable($child, $competencyid, $childnot)) {
+            } else if (self::is_unmeetable($child, $competencyids, $childnot)) {
                 $changed = true;
                 continue;
             }
@@ -246,15 +301,15 @@ class observer {
      * evaluated as is, or requires its absence and is evaluated negated.
      *
      * @param \stdClass $leaf A leaf of the tree.
-     * @param int $competencyid The ID of the deleted competency.
+     * @param int[] $competencyids The IDs of the deleted competencies.
      * @param bool $not The negation core passes to this leaf.
      * @return bool
      */
-    protected static function is_unmeetable(\stdClass $leaf, int $competencyid, bool $not): bool {
+    protected static function is_unmeetable(\stdClass $leaf, array $competencyids, bool $not): bool {
         if (!isset($leaf->type) || $leaf->type !== 'competency') {
             return false;
         }
-        if (!isset($leaf->competencyid) || (int)$leaf->competencyid !== $competencyid) {
+        if (!isset($leaf->competencyid) || !in_array((int)$leaf->competencyid, $competencyids, true)) {
             return false;
         }
         return !empty($leaf->proficient) !== $not;
@@ -269,17 +324,17 @@ class observer {
      *
      * @param \stdClass $original The pristine original tree.
      * @param \stdClass $result The manipulated tree.
-     * @param int $competencyid The ID of the deleted competency.
+     * @param int[] $competencyids The IDs of the deleted competencies.
      * @return bool True if the manipulation is verified to be correct, false otherwise.
      */
-    protected static function verify_competency_removal(\stdClass $original, \stdClass $result, int $competencyid): bool {
+    protected static function verify_competency_removal(\stdClass $original, \stdClass $result, array $competencyids): bool {
         $originalunmeetable = [];
         $originalkept = [];
-        self::collect_leaves($original, $competencyid, false, $originalunmeetable, $originalkept);
+        self::collect_leaves($original, $competencyids, false, $originalunmeetable, $originalkept);
 
         $resultunmeetable = [];
         $resultkept = [];
-        self::collect_leaves($result, $competencyid, false, $resultunmeetable, $resultkept);
+        self::collect_leaves($result, $competencyids, false, $resultunmeetable, $resultkept);
 
         if (!empty($resultunmeetable)) {
             return false;
@@ -303,7 +358,7 @@ class observer {
      * Collects the leaf conditions of a tree as JSON strings: those on the competency that always fail, and all others.
      *
      * @param \stdClass $tree The (sub)tree node to process.
-     * @param int $competencyid The ID of the deleted competency.
+     * @param int[] $competencyids The IDs of the deleted competencies.
      * @param bool $not The negation core passes to this node.
      * @param array $unmeetable Collects the conditions on the competency that always fail (by reference).
      * @param array $kept Collects every other condition (by reference).
@@ -311,7 +366,7 @@ class observer {
      */
     protected static function collect_leaves(
         \stdClass $tree,
-        int $competencyid,
+        array $competencyids,
         bool $not,
         array &$unmeetable,
         array &$kept
@@ -322,8 +377,8 @@ class observer {
         $childnot = self::is_negated($tree) ? !$not : $not;
         foreach ($tree->c as $child) {
             if (isset($child->c)) {
-                self::collect_leaves($child, $competencyid, $childnot, $unmeetable, $kept);
-            } else if (self::is_unmeetable($child, $competencyid, $childnot)) {
+                self::collect_leaves($child, $competencyids, $childnot, $unmeetable, $kept);
+            } else if (self::is_unmeetable($child, $competencyids, $childnot)) {
                 $unmeetable[] = json_encode($child);
             } else {
                 $kept[] = json_encode($child);

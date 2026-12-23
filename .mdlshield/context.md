@@ -23,15 +23,17 @@ belong to core competencies.
 ## Surfaces
 
 - `classes/condition.php`: `is_available()` reads `competency_usercompcourse` (scope `course`)
-  or `competency_usercomp` (scope `global`) directly, plus the competency short name. It
+  or `competency_usercomp` (scope `global`) directly, joined to the competencies that exist. It
   writes nothing. Results are cached in static arrays for at most 60 seconds or 1000 entries.
 - `classes/frontend.php` feeds the YUI form (`yui/src/form/js/form.js`, built into
   `yui/build/`) with the competencies linked to the course and those named by the item's
   stored conditions. Names reach the form already passed through `format_string()`.
 - `db/events.php` registers two observers. `competency_evidence_created` only empties the
   static caches. `competency_deleted` queues one adhoc task per competency, only when the
-  cleanup setting is on; the task rewrites `availability` in every module and section of the
-  site that holds a `competency` condition, and logs each previous value.
+  cleanup setting is on; the first task to run takes over the ones waiting, rewrites
+  `availability` in every module and section of the site that holds a condition on one of the
+  deleted competencies, and logs each previous value. Core has no lock on a restriction, so each
+  write only replaces the value it was worked out from, and starts again from a newer one.
 - `cli/report_conditions.php` is a read-only report of restrictions that name no usable
   competency; it takes no user input beyond `--problem`.
 - A restriction message names the competency by its short name, HTML-safe, to anyone the

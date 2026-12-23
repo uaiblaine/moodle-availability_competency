@@ -4,8 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+Version `2026101202`. No database changes.
+
+### Fixed
+
+- With "Clean up restrictions on competency deletion" enabled, a restriction a teacher saves while the
+  cleanup is running is no longer overwritten with the older one the cleanup had read. The cleanup starts
+  again from the saved restriction, and its log records that one as the previous restriction. An
+  item somebody keeps changing is left as it is after three attempts, and the log says so.
+
 ### Changed
 
+- Deleting a competency framework scans the activities and sections of the site once instead of once for each
+  of its competencies: the first cleanup task to run does the work of all that wait in the queue, and its log
+  names every competency it cleaned up after.
+- A course page no longer looks up the name of each competency its restrictions use to evaluate them; the
+  name is read only where a restriction is described.
 - Release zips and GitHub downloads now carry `lang/pt_br`, with every other language in the
   repository: many sites install straight from GitHub. The package for the Moodle plugins
   directory stays English-only and is built apart.

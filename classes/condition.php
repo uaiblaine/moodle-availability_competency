@@ -143,7 +143,7 @@ class condition extends \core_availability\condition {
      */
     protected function is_proficient(int $userid, int $courseid): bool {
         self::expire_static_cache();
-        if ($userid <= 0 || $this->get_competency_name() === false) {
+        if ($userid <= 0) {
             return false;
         }
         if ($this->scope === self::SCOPE_GLOBAL) {
@@ -155,6 +155,29 @@ class condition extends \core_availability\condition {
     }
 
     /**
+     * The ratings a table holds, of the competencies that exist.
+     *
+     * A rating may outlive its competency. Reading both at once spares a course page a lookup for each
+     * competency its restrictions name.
+     *
+     * @param string $table Name of the ratings table.
+     * @param array $conditions The fields a rating must match, as field => value.
+     * @return array Proficiency as competencyid => bool, missing when the user was never rated.
+     */
+    protected static function read_ratings(string $table, array $conditions): array {
+        global $DB;
+        $where = implode(' AND ', array_map(fn(string $field): string => "r.{$field} = :{$field}", array_keys($conditions)));
+        $ratings = $DB->get_records_sql_menu(
+            "SELECT r.competencyid, r.proficiency
+               FROM {{$table}} r
+               JOIN {" . \core_competency\competency::TABLE . "} c ON c.id = r.competencyid
+              WHERE {$where}",
+            $conditions
+        );
+        return array_map('boolval', $ratings);
+    }
+
+    /**
      * Every course rating of a user in a course, read at once because a course page asks for one
      * restricted item after another.
      *
@@ -163,16 +186,12 @@ class condition extends \core_availability\condition {
      * @return array Proficiency as competencyid => bool, missing when the user was never rated.
      */
     protected static function get_course_proficiencies(int $userid, int $courseid): array {
-        global $DB;
         $key = $userid . '-' . $courseid;
         if (!array_key_exists($key, self::$courseproficiencies)) {
-            $proficiencies = $DB->get_records_menu(
+            self::$courseproficiencies[$key] = self::read_ratings(
                 \core_competency\user_competency_course::TABLE,
-                ['userid' => $userid, 'courseid' => $courseid],
-                '',
-                'competencyid, proficiency'
+                ['userid' => $userid, 'courseid' => $courseid]
             );
-            self::$courseproficiencies[$key] = array_map('boolval', $proficiencies);
         }
         return self::$courseproficiencies[$key];
     }
@@ -184,15 +203,11 @@ class condition extends \core_availability\condition {
      * @return array Proficiency as competencyid => bool, missing when the user holds no record.
      */
     protected static function get_global_proficiencies(int $userid): array {
-        global $DB;
         if (!array_key_exists($userid, self::$globalproficiencies)) {
-            $proficiencies = $DB->get_records_menu(
+            self::$globalproficiencies[$userid] = self::read_ratings(
                 \core_competency\user_competency::TABLE,
-                ['userid' => $userid],
-                '',
-                'competencyid, proficiency'
+                ['userid' => $userid]
             );
-            self::$globalproficiencies[$userid] = array_map('boolval', $proficiencies);
         }
         return self::$globalproficiencies[$userid];
     }
