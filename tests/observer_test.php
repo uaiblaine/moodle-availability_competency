@@ -470,6 +470,195 @@ final class observer_test extends \advanced_testcase {
     }
 
     /**
+     * A restriction saved while the cleanup runs is kept, and the deleted competency goes from it as well.
+     *
+     * The saved restriction differs from the one the scan read by an added date or only by the case of a value,
+     * which MariaDB's default collation takes for no difference.
+     *
+     * @dataProvider concurrent_restriction_provider
+     * @param \stdClass $read The condition beside the competency when the cleanup reads the item.
+     * @param \stdClass $saved The condition beside the competency in the restriction saved before the cleanup writes.
+     */
+    public function test_a_restriction_saved_during_the_cleanup_is_kept(\stdClass $read, \stdClass $saved): void {
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $page = $generator->create_module('page', ['course' => $course->id]);
+        $controlpage = $generator->create_module('page', ['course' => $course->id]);
+        $competency = $this->get_competency_json($this->create_competency());
+        $before = \core_availability\tree::get_root_json([$competency, $read]);
+        $concurrent = \core_availability\tree::get_root_json([$competency, $saved]);
+        $this->set_availability($page->cmid, $course->id, $before);
+        $this->set_availability($controlpage->cmid, $course->id, $before);
+
+        $observer = $this->get_racing_observer((int)$page->cmid, [json_encode($concurrent)]);
+        $changes = $observer::remove_competencies_from_availability([$competency->competencyid]);
+
+        $this->assertSame([], $observer::$saves, 'Precondition: the other save happened.');
+        $this->assertSame(
+            json_encode(\core_availability\tree::get_root_json([$saved])),
+            $this->get_availability($page->cmid)
+        );
+        // Control: an item nobody else saves is cleaned from what the scan read.
+        $this->assertSame(
+            json_encode(\core_availability\tree::get_root_json([$read])),
+            $this->get_availability($controlpage->cmid)
+        );
+        // The log's record of the previous restriction is the one that was replaced; the scan has no fixed order.
+        $replaced = array_column($changes, 'before', 'id');
+        ksort($replaced);
+        $this->assertSame(
+            [(int)$page->cmid => json_encode($concurrent), (int)$controlpage->cmid => json_encode($before)],
+            $replaced
+        );
+        $this->assertSame([false, false], array_column($changes, 'left'));
+    }
+
+    /**
+     * What a restriction holds beside the deleted competency when it is read, and in the one saved meanwhile.
+     *
+     * @return array
+     */
+    public static function concurrent_restriction_provider(): array {
+        $profile = fn(string $city): \stdClass => (object)['type' => 'profile', 'sf' => 'city', 'op' => 'isequalto', 'v' => $city];
+        return [
+            'another condition' => [$profile('Recife'), \availability_date\condition::get_json('>=', 2000000000)],
+            'only the case of a value' => [$profile('recife'), $profile('RECIFE')],
+        ];
+    }
+
+    /**
+     * A restriction or an item removed while the cleanup runs is not brought back, and is not reported as changed.
+     */
+    public function test_a_restriction_removed_during_the_cleanup_stays_removed(): void {
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $page = $generator->create_module('page', ['course' => $course->id]);
+        $controlpage = $generator->create_module('page', ['course' => $course->id]);
+        $competency = $this->get_competency_json($this->create_competency());
+        $date = \availability_date\condition::get_json('>=', 2000000000);
+        $structure = \core_availability\tree::get_root_json([$competency, $date]);
+        $this->set_availability($page->cmid, $course->id, $structure);
+        $this->set_availability($controlpage->cmid, $course->id, $structure);
+
+        $observer = $this->get_racing_observer((int)$page->cmid, [null]);
+        $changes = $observer::remove_competencies_from_availability([$competency->competencyid]);
+
+        $this->assertNull($this->get_availability($page->cmid));
+        $this->assertSame([(int)$controlpage->cmid], array_column($changes, 'id'));
+    }
+
+    /**
+     * An item somebody else changes at every attempt is left with their restriction, and reported as left.
+     */
+    public function test_an_item_that_keeps_changing_is_left_and_reported(): void {
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $page = $generator->create_module('page', ['course' => $course->id]);
+        $competency = $this->get_competency_json($this->create_competency());
+        $saves = [];
+        foreach ([2000000000, 2000000001, 2000000002, 2000000003] as $time) {
+            $date = \availability_date\condition::get_json('>=', $time);
+            $saves[] = json_encode(\core_availability\tree::get_root_json([$competency, $date]));
+        }
+        $this->set_availability($page->cmid, $course->id, json_decode(array_shift($saves)));
+
+        $observer = $this->get_racing_observer((int)$page->cmid, $saves);
+        $changes = $observer::remove_competencies_from_availability([$competency->competencyid]);
+
+        $this->assertSame($saves[2], $this->get_availability($page->cmid));
+        $this->assertSame([true], array_column($changes, 'left'));
+
+        // Control: with nobody saving, the next cleanup removes the condition.
+        $changes = observer::remove_competencies_from_availability([$competency->competencyid]);
+        $this->assertSame([false], array_column($changes, 'left'));
+        $this->assertStringNotContainsString('"competency"', $this->get_availability($page->cmid));
+    }
+
+    /**
+     * One task cleans up after every deletion waiting in the queue, so a deleted framework costs one scan of the site.
+     *
+     * @covers \availability_competency\task\remove_deleted_competency
+     */
+    public function test_one_task_cleans_up_after_every_queued_deletion(): void {
+        global $DB;
+
+        $this->set_cleanup(true);
+
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $lpg = $generator->get_plugin_generator('core_competency');
+        $framework = $lpg->create_framework();
+        $pages = [];
+        $competencies = [];
+        for ($i = 0; $i < 3; $i++) {
+            $competency = $lpg->create_competency(['competencyframeworkid' => $framework->get('id')]);
+            $competencies[] = (int)$competency->get('id');
+            $pages[] = $generator->create_module('page', ['course' => $course->id]);
+            $structure = \core_availability\tree::get_root_json([$this->get_competency_json($competencies[$i])]);
+            $this->set_availability($pages[$i]->cmid, $course->id, $structure);
+        }
+        // Controls: a restriction on a competency of another framework, and a deletion another process is cleaning up after.
+        $keptpage = $generator->create_module('page', ['course' => $course->id]);
+        $keptstructure = \core_availability\tree::get_root_json([$this->get_competency_json($this->create_competency())]);
+        $this->set_availability($keptpage->cmid, $course->id, $keptstructure);
+        \core_competency\api::delete_framework($framework->get('id'));
+        $tasks = \core\task\manager::get_adhoc_tasks(task\remove_deleted_competency::class);
+        $this->assertCount(3, $tasks, 'Precondition: one task for each deleted competency.');
+        $running = array_pop($tasks);
+        $DB->set_field('task_adhoc', 'timestarted', time(), ['id' => $running->get_id()]);
+        $runningindex = array_search((int)$running->get_custom_data()->competencyid, $competencies, true);
+        $first = reset($tasks);
+
+        ob_start();
+        $first->execute();
+        $log = ob_get_clean();
+
+        foreach ($pages as $index => $page) {
+            if ($index === $runningindex) {
+                $this->assertNotNull($this->get_availability($page->cmid));
+            } else {
+                $this->assertNull($this->get_availability($page->cmid));
+            }
+        }
+        $this->assert_availability_unchanged($keptpage->cmid, $keptstructure);
+        $this->assertStringContainsString('2 item(s) changed.', $log);
+        // The waiting task has nothing left to do; core removes the one that ran when it completes it.
+        $this->assertEqualsCanonicalizing(
+            [$first->get_id(), $running->get_id()],
+            array_keys(\core\task\manager::get_adhoc_tasks(task\remove_deleted_competency::class))
+        );
+    }
+
+    /**
+     * An observer whose cleanup finds that somebody else saved an item's restriction right before each of its writes.
+     *
+     * @param int $cmid The course module somebody else saves.
+     * @param array $saves The availability JSON they save before each write, in order; null for no restriction.
+     * @return observer
+     */
+    protected function get_racing_observer(int $cmid, array $saves): observer {
+        $observer = new class extends observer {
+            /** @var int The course module somebody else saves. */
+            public static $cmid = 0;
+
+            /** @var array What is still to be saved. */
+            public static $saves = [];
+
+            #[\Override]
+            protected static function replace_availability(string $table, int $id, string $before, ?string $after) {
+                global $DB;
+                if ($table === 'course_modules' && $id === self::$cmid && self::$saves) {
+                    $DB->set_field($table, 'availability', array_shift(self::$saves), ['id' => $id]);
+                }
+                return parent::replace_availability($table, $id, $before, $after);
+            }
+        };
+        $observer::$cmid = $cmid;
+        $observer::$saves = $saves;
+        return $observer;
+    }
+
+    /**
      * Deletes a competency through core's API and runs the cleanup task it may have queued.
      *
      * @param int $competencyid The competency ID.

@@ -79,7 +79,7 @@ tests/                   condition, frontend, observer, Bootstrap class and
                          "activity restrictions" Behat generator; the plugins
                          directory readiness test (fleet template) and the
                          upstream copyright test
-mutations/gates.conf     mutation spec of the readiness and credit guards
+mutations/gates.conf     mutation spec of the readiness, credit and cleanup guards
 ```
 
 `lang/pt_br` ships in GitHub downloads and release zips; the plugins directory's
@@ -120,6 +120,15 @@ Checked against core on 4.5 and 5.2 (2026-09-23):
 - Core has no API that removes one condition from a stored tree (the removal normally happens in the
   YUI form), so walking the JSON is the only way; `c` and `showc` are rebuilt by appending so that
   they stay parallel and remain JSON arrays.
+
+- **The write replaces only the restriction it was worked out from** (`replace_availability()`): core has
+  no lock on `availability`, and the scan reads an item long before it writes it. The value read back
+  after the update tells whether it matched; `sql_equal()` makes the comparison binary, because MariaDB's
+  collation ignores case. What stays open is core's own form, which saves the tree it was opened with.
+- **The first task to run absorbs the waiting ones** and deletes their rows after its commit, straight from
+  `task_adhoc` because `\core\task\manager::delete_adhoc_task()` does not exist on 4.5. A running task
+  is left alone. Never widen the scan to "every competency that no longer exists": restrictions that a
+  restore pointed at competency 0, or that predate the setting, are the administrator's to decide.
 
 ## Rebuilding the YUI module
 

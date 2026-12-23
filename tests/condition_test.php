@@ -274,9 +274,17 @@ final class condition_test extends \advanced_testcase {
         $this->assertFalse($this->available($this->make_condition($first, 1, 'course'), $course, $user->id));
         $this->assertSame($reads, $DB->perf_get_reads());
 
-        // A second competency only costs the lookup of its own name.
+        // A second competency costs nothing: its rating came with the first one's, and its name is not needed.
         $this->assertTrue($this->available($this->make_condition($second, 1, 'course'), $course, $user->id));
-        $this->assertSame($reads + 1, $DB->perf_get_reads());
+        $this->assertSame($reads, $DB->perf_get_reads());
+
+        // The site-wide ratings are another table, read once as well.
+        $this->rate_globally($user->id, $first, true);
+        $this->rate_globally($user->id, $second, true);
+        $this->assertTrue($this->available($this->make_condition($first, 1, 'global'), $course, $user->id));
+        $reads = $DB->perf_get_reads();
+        $this->assertTrue($this->available($this->make_condition($second, 1, 'global'), $course, $user->id));
+        $this->assertSame($reads, $DB->perf_get_reads());
     }
 
     /**

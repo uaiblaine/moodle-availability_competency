@@ -19,7 +19,9 @@ namespace availability_competency\task;
 /**
  * Removes the conditions on a deleted competency that can never be met again, for the optional cleanup setting.
  *
- * Queued by {@see \availability_competency\observer::competency_deleted()}, one task per competency. The task log
+ * Queued by {@see \availability_competency\observer::competency_deleted()}, one task per competency. The task that
+ * runs first does the work of all that wait behind it, because each scans every activity and section of the site and
+ * deleting a framework queues as many tasks as it had competencies. The task log
  * keeps each changed item's previous restriction, the only way back since the change is not otherwise recorded.
  *
  * @package    availability_competency
@@ -37,7 +39,7 @@ class remove_deleted_competency extends \core\task\adhoc_task {
     }
 
     /**
-     * Removes the conditions on the competency named in the custom data, logging every item it changes.
+     * Removes the conditions on the competencies of this task and of the ones waiting, logging every item it changes.
      *
      * A task without a competency ID can never succeed, so it logs and returns instead of throwing,
      * which would retry it forever.
@@ -45,19 +47,53 @@ class remove_deleted_competency extends \core\task\adhoc_task {
      * @return void
      */
     public function execute() {
-        $data = $this->get_custom_data();
-        $competencyid = (int)($data->competencyid ?? 0);
+        global $DB;
+
+        $competencyid = self::competencyid_of($this);
         if ($competencyid <= 0) {
             mtrace('No competency ID given, nothing to remove.');
             return;
         }
 
-        $changes = \availability_competency\observer::remove_competency_from_availability($competencyid);
-        foreach ($changes as $change) {
-            mtrace("Competency {$competencyid}: changed {$change->table} id {$change->id} in course {$change->courseid}.");
+        $competencyids = [$competencyid];
+        $waiting = [];
+        // A running task is left to its own process: a second cleanup of the same competency finds nothing to do.
+        foreach (\core\task\manager::get_adhoc_tasks(self::class, false, true) as $task) {
+            if ((int)$task->get_id() !== (int)$this->get_id() && self::competencyid_of($task) > 0) {
+                $waiting[] = (int)$task->get_id();
+                $competencyids[] = self::competencyid_of($task);
+            }
+        }
+        $competencyids = array_values(array_unique($competencyids));
+        mtrace('Removing the restrictions on deleted competencies: ' . implode(', ', $competencyids) . '.');
+
+        $changed = 0;
+        foreach (\availability_competency\observer::remove_competencies_from_availability($competencyids) as $change) {
+            if ($change->left) {
+                mtrace("left {$change->table} id {$change->id} in course {$change->courseid} as it is: it kept being"
+                    . ' changed by somebody else. The report cli/report_conditions.php lists it.');
+                continue;
+            }
+            $changed++;
+            mtrace("changed {$change->table} id {$change->id} in course {$change->courseid}.");
             mtrace('  Previous availability: ' . $change->before);
             mtrace('  New availability: ' . ($change->after ?? 'none'));
         }
-        mtrace("Competency {$competencyid}: " . count($changes) . ' item(s) changed.');
+        mtrace("{$changed} item(s) changed.");
+
+        // Their work is committed. As core completes a task: \core\task\manager::delete_adhoc_task() is newer than 4.5.
+        if ($waiting) {
+            $DB->delete_records_list('task_adhoc', 'id', $waiting);
+        }
+    }
+
+    /**
+     * The competency a task was queued for.
+     *
+     * @param \core\task\adhoc_task $task The task.
+     * @return int Its ID, or 0 when the task names none.
+     */
+    private static function competencyid_of(\core\task\adhoc_task $task): int {
+        return (int)($task->get_custom_data()->competencyid ?? 0);
     }
 }

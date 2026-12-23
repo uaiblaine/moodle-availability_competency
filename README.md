@@ -48,7 +48,7 @@ There, you find a setting section:
 
 Stored as `availability_competency/cleanuponcompetencydeletion`.
 
-Nobody can be proficient in a deleted competency: a condition requiring proficiency in it can never be met again, while one requiring the learner not to be proficient is always met. With this setting enabled, a background task removes the conditions that can never be met, shortly after the deletion, so that they no longer block access; the others stay and are shown as "(Competency missing)". The task's log keeps the previous restriction of each item it changes, the only record of it, so the setting is disabled by default. If it is disabled, nothing is removed.
+Nobody can be proficient in a deleted competency: a condition requiring proficiency in it can never be met again, while one requiring the learner not to be proficient is always met. With this setting enabled, a background task removes the conditions that can never be met, shortly after the deletion, so that they no longer block access; the others stay and are shown as "(Competency missing)". The task's log keeps the previous restriction of each item it changes, the only record of it, so the setting is disabled by default. A restriction somebody saves while the task runs is kept, without the conditions that can never be met. A form opened before the task ran and saved afterwards brings the old conditions back, as the form sends the restriction it was opened with; the report below lists them. If it is disabled, nothing is removed.
 
 
 Finding restrictions that need attention
@@ -201,7 +201,7 @@ The plugin creates no database tables and stores no personal data; its privacy p
 
 - Each restriction is kept by core in the `availability` column of `course_modules` or `course_sections`, as JSON naming the competency ID, the requirement and the scope. It stays as long as the activity or section and its restriction do, and goes when either is deleted or the restriction is removed.
 - The setting is stored in `config_plugins`.
-- When "Clean up restrictions on competency deletion" is enabled, each deletion of a competency queues one ad hoc task, which holds only the competency ID and is removed by core once it has run. Its output, which core's task logging keeps for the task log retention period (Site administration -> Server -> Tasks -> Task log configuration, 28 days by default), records the previous and the new restriction of every item it changed, and nothing about users.
+- When "Clean up restrictions on competency deletion" is enabled, each deletion of a competency queues one ad hoc task, which holds only the competency ID and is removed once it has run, or once a task queued with it has done its work. Its output, which core's task logging keeps for the task log retention period (Site administration -> Server -> Tasks -> Task log configuration, 28 days by default), records the previous and the new restriction of every item it changed, and nothing about users.
 - To evaluate a restriction, the plugin reads learners' ratings from core's competency tables (`competency_usercompcourse` for "In this course", `competency_usercomp` for "Global") and keeps them only in the memory of the PHP process, for at most 60 seconds; nothing is written to a cache store or the database.
 
 A data request therefore exports nothing from this plugin, and a deletion request has nothing of the plugin's to delete. The ratings belong to core's competency subsystem, whose own privacy provider exports and deletes them.
