@@ -28,9 +28,6 @@ namespace availability_competency;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class observer {
-    /** @var int Times an item is worked out again when somebody else keeps changing it, before it is left as it is. */
-    protected const WRITE_ATTEMPTS = 3;
-
     /**
      * Queues the removal of the conditions on a deleted competency that can never be met again, if enabled.
      *
@@ -77,8 +74,7 @@ class observer {
      *
      * @param int[] $competencyids The IDs of the deleted competencies.
      * @return array One object per item changed: table ('course_modules' or 'course_sections'), id, courseid,
-     *     before (the previous availability JSON), after (the new JSON, or null when no restriction is left) and
-     *     left (true for an item that kept being changed by somebody else, so that nothing was written to it).
+     *     before (the previous availability JSON) and after (the new JSON, or null when no restriction is left).
      */
     public static function remove_competencies_from_availability(array $competencyids): array {
         global $DB;
@@ -87,14 +83,15 @@ class observer {
 
         $transaction = $DB->start_delegated_transaction();
 
-        // The LIKE only narrows the candidates; the tree walk decides by condition type and competency ID.
+        // The LIKE only narrows the candidates; the tree walk decides by condition type and competency ID. The order
+        // makes two cleanups running at once lock the items one after the other instead of deadlocking.
         foreach (['course_modules', 'course_sections'] as $table) {
             $select = $DB->sql_like('availability', '?');
             $recordset = $DB->get_recordset_select(
                 $table,
                 $select,
                 ['%"competency"%'],
-                '',
+                'id',
                 'id, course AS courseid, availability'
             );
 
@@ -118,10 +115,7 @@ class observer {
     }
 
     /**
-     * Removes the conditions from one item, starting again from its current restriction when somebody else changes it.
-     *
-     * Core has no lock on a restriction, and the scan reads it long before this writes it. The write
-     * therefore only replaces the very restriction the new one was worked out from.
+     * Removes the conditions from one item, working from the restriction it holds now rather than from the scan's.
      *
      * @param string $table The item's table, 'course_modules' or 'course_sections'.
      * @param \stdClass $record The item as the scan read it: id, courseid and availability.
@@ -130,63 +124,70 @@ class observer {
      *     item needs none.
      */
     protected static function remove_competencies_from_item(string $table, \stdClass $record, array $competencyids): ?\stdClass {
-        $change = (object)[
+        global $DB;
+
+        // Only an item that needs a change is locked.
+        if (self::remove_competencies_from_json($record->availability, $competencyids) === $record->availability) {
+            return null;
+        }
+
+        $before = static::lock_availability($table, (int)$record->id);
+        if (!$before) {
+            // Somebody else removed the restriction, or the item itself, since the scan read it.
+            return null;
+        }
+        $after = self::remove_competencies_from_json($before, $competencyids);
+        if ($after === $before) {
+            return null;
+        }
+        $DB->set_field($table, 'availability', $after, ['id' => $record->id]);
+
+        return (object)[
             'table' => $table,
             'id' => (int)$record->id,
             'courseid' => (int)$record->courseid,
-            'before' => $record->availability,
-            'after' => null,
-            'left' => false,
+            'before' => $before,
+            'after' => $after,
         ];
-
-        for ($attempt = 0; $attempt < self::WRITE_ATTEMPTS; $attempt++) {
-            $tree = json_decode($change->before);
-            if ($tree === null || !isset($tree->c) || !is_array($tree->c)) {
-                return null;
-            }
-            if (!self::remove_competencies_from_tree($tree, $competencyids)) {
-                return null;
-            }
-
-            // An item left without restrictions stores null, as \core_availability\info::update_after_restore() does.
-            $change->after = empty($tree->c) ? null : json_encode($tree);
-
-            $current = static::replace_availability($table, $change->id, $change->before, $change->after);
-            if ($current === $change->after) {
-                return $change;
-            }
-            if ($current === null || $current === false) {
-                // Somebody else removed the restriction, or the item itself.
-                return null;
-            }
-            $change->before = $current;
-        }
-
-        $change->after = $change->before;
-        $change->left = true;
-        return $change;
     }
 
     /**
-     * Replaces an item's restriction, only if it still is the one the new restriction was worked out from.
+     * Locks an item until the transaction ends, and reads the restriction it holds.
      *
-     * The comparison is binary: MariaDB's default collation takes restrictions differing only in case for the same.
+     * Core has no lock on a restriction, and the scan reads it long before it is replaced. An update that changes
+     * nothing takes the row's lock on every database, so nobody can save another restriction until the commit.
+     * An update that compared the restriction in its WHERE would need no lock, but Oracle, which Moodle 4.5
+     * supports, refuses to compare a text column.
      *
      * @param string $table The item's table, 'course_modules' or 'course_sections'.
      * @param int $id The item's ID.
-     * @param string $before The availability JSON that was read.
-     * @param string|null $after The new availability JSON, or null for no restriction.
-     * @return string|null|false What the item holds now: $after when it was replaced, somebody else's restriction
-     *     when it was not, or false when the item is gone.
+     * @return string|null|false The availability JSON, null for no restriction, or false when the item is gone.
      */
-    protected static function replace_availability(string $table, int $id, string $before, ?string $after) {
+    protected static function lock_availability(string $table, int $id) {
         global $DB;
 
-        $unchanged = $DB->sql_equal('availability', '?');
-        $DB->set_field_select($table, 'availability', $after, "id = ? AND {$unchanged}", [$id, $before]);
-
-        // The update does not say whether it matched. If it did, the row is locked until the commit and this reads it back.
+        $DB->execute("UPDATE {{$table}} SET course = course WHERE id = ?", [$id]);
         return $DB->get_field($table, 'availability', ['id' => $id]);
+    }
+
+    /**
+     * An availability JSON without the conditions on the deleted competencies that can never be met again.
+     *
+     * @param string $availability The availability JSON.
+     * @param int[] $competencyids The IDs of the deleted competencies.
+     * @return string|null The new JSON, the very same string when there is nothing to remove, or null when no
+     *     restriction is left.
+     */
+    protected static function remove_competencies_from_json(string $availability, array $competencyids): ?string {
+        $tree = json_decode($availability);
+        if ($tree === null || !isset($tree->c) || !is_array($tree->c)) {
+            return $availability;
+        }
+        if (!self::remove_competencies_from_tree($tree, $competencyids)) {
+            return $availability;
+        }
+        // An item left without restrictions stores null, as \core_availability\info::update_after_restore() does.
+        return empty($tree->c) ? null : json_encode($tree);
     }
 
     /**

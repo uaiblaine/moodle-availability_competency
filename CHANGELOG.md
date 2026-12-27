@@ -2,40 +2,43 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## [1.2.2]
 
-Version `2026101202`. No database changes.
+Version `2026101203`, for Moodle 4.5 to 5.3. No database changes.
+
+### Upgrading from 1.2.1
+
+- Nothing to configure, and no stored restriction or setting changes. Every restriction evaluates as before.
+- Cleanup tasks queued before the upgrade run with the new code, the first of them for all.
+- The log of the cleanup task is worded differently: it names every competency it cleaned up after in one line,
+  and the lines of the items it changed no longer repeat the competency. Adjust any script that reads it.
 
 ### Fixed
 
 - With "Clean up restrictions on competency deletion" enabled, a restriction a teacher saves while the
-  cleanup is running is no longer overwritten with the older one the cleanup had read. The cleanup starts
-  again from the saved restriction, and its log records that one as the previous restriction. An
-  item somebody keeps changing is left as it is after three attempts, and the log says so.
+  cleanup is running is no longer overwritten with the older one the cleanup had read. The cleanup locks each
+  item it changes, works from the restriction the item holds at that moment, and records that one in its log
+  as the previous restriction.
 
 ### Changed
 
 - Deleting a competency framework scans the activities and sections of the site once instead of once for each
-  of its competencies: the first cleanup task to run does the work of all that wait in the queue, and its log
-  names every competency it cleaned up after.
+  of its competencies: the first cleanup task to run does the work of all that wait in the queue.
 - A course page no longer looks up the name of each competency its restrictions use to evaluate them; the
   name is read only where a restriction is described.
-- Release zips and GitHub downloads now carry `lang/pt_br`, with every other language in the
-  repository: many sites install straight from GitHub. The package for the Moodle plugins
-  directory stays English-only and is built apart.
 
-## [1.2.2]
+### Package and documentation
 
-Brings the package to the Moodle plugins directory submission guidelines; no change in behaviour.
-
-- The package carries `LICENSE` beside `COPYING.txt`, both the GNU GPL v3 text.
-- Only English strings ship: `lang/pt_br` stays in the repository and reaches sites through AMOS.
+- The package carries `LICENSE` beside `COPYING.txt`, both the GNU GPL v3 text, and no longer the configuration
+  files of the development tools (`phpcs.xml.dist`, `phpunit.xml.dist`).
+- Release zips and GitHub downloads carry `lang/pt_br`; the package of the Moodle plugins directory is
+  English-only, and sites that install from there get the translation through AMOS.
 - The code adapted from availability_cohort (the cleanup on competency deletion and its tests) and
   from availability_competencies (the test data generator) keeps its holders' copyright lines.
 - README: a "Data stored" section (no tables and no personal data; what core keeps for a
   restriction and for the cleanup task), the setting's stored name, the requirements and a
   "Translations" section.
-- Tests: `tests/marketplace_readiness_test.php` pins the licence files, the English-only package,
+- Tests: `tests/marketplace_readiness_test.php` pins the licence files, the languages shipped,
   data-only lang files, setting names, the boilerplate and the privacy cover of core rows;
   `tests/upstream_credits_test.php` pins the upstream copyright lines. Mutation spec in `mutations/`.
 

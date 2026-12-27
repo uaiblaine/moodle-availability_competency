@@ -163,7 +163,8 @@ See http://docs.moodle.org/en/Installing_plugins for details on installing Moodl
 Plugin repositories
 -------------------
 
-This plugin is not yet published in the Moodle plugins repository.
+This plugin is published in the Moodle plugins directory:
+https://marketplace.moodle.com/plugins/availability_competency
 
 The latest development version can be found on Github:
 https://github.com/uaiblaine/moodle-availability_competency
@@ -201,7 +202,7 @@ The plugin creates no database tables and stores no personal data; its privacy p
 
 - Each restriction is kept by core in the `availability` column of `course_modules` or `course_sections`, as JSON naming the competency ID, the requirement and the scope. It stays as long as the activity or section and its restriction do, and goes when either is deleted or the restriction is removed.
 - The setting is stored in `config_plugins`.
-- When "Clean up restrictions on competency deletion" is enabled, each deletion of a competency queues one ad hoc task, which holds only the competency ID and is removed once it has run, or once a task queued with it has done its work. Its output, which core's task logging keeps for the task log retention period (Site administration -> Server -> Tasks -> Task log configuration, 28 days by default), records the previous and the new restriction of every item it changed, and nothing about users.
+- When "Clean up restrictions on competency deletion" is enabled, each deletion of a competency queues one ad hoc task, which holds only the competency ID and is removed once it has run, or once a task queued with it has done its work. Its output, which core's task logging keeps for as long as Site administration -> Server -> Tasks -> Task log configuration says (by default 28 days, and only the latest 20 runs), records the previous and the new restriction of every item it changed, and nothing about users.
 - To evaluate a restriction, the plugin reads learners' ratings from core's competency tables (`competency_usercompcourse` for "In this course", `competency_usercomp` for "Global") and keeps them only in the memory of the PHP process, for at most 60 seconds; nothing is written to a cache store or the database.
 
 A data request therefore exports nothing from this plugin, and a deletion request has nothing of the plugin's to delete. The ratings belong to core's competency subsystem, whose own privacy provider exports and deletes them.

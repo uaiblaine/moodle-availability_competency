@@ -1,2 +1,2 @@
-# Write whatever the item holds now, as before: a restriction saved while the cleanup runs would be lost.
-s/"id = \? AND \{\$unchanged\}", \[\$id, \$before\]/"id = ?", [\$id]/;
+# Work from the restriction the scan read: one saved while the cleanup runs would be lost.
+s/\$before = static::lock_availability\(\$table, \(int\)\$record->id\);/static::lock_availability(\$table, (int)\$record->id); \$before = \$record->availability;/;

@@ -121,10 +121,12 @@ Checked against core on 4.5 and 5.2 (2026-09-23):
   YUI form), so walking the JSON is the only way; `c` and `showc` are rebuilt by appending so that
   they stay parallel and remain JSON arrays.
 
-- **The write replaces only the restriction it was worked out from** (`replace_availability()`): core has
-  no lock on `availability`, and the scan reads an item long before it writes it. The value read back
-  after the update tells whether it matched; `sql_equal()` makes the comparison binary, because MariaDB's
-  collation ignores case. What stays open is core's own form, which saves the tree it was opened with.
+- **The cleanup locks an item's row before it reads the restriction it replaces** (`lock_availability()`):
+  core has no lock on `availability`, and the scan reads an item long before it writes it. The lock is an
+  UPDATE that changes nothing, which every database honours until the commit. Do not turn it into an
+  UPDATE that compares `availability` in its WHERE: Moodle 4.5 supports Oracle, which refuses `=` on a text
+  column, and no pipeline here runs on Oracle. The scan goes by ID so that two cleanups at once lock the
+  items in the same order. What stays open is core's own form, which saves the tree it was opened with.
 - **The first task to run absorbs the waiting ones** and deletes their rows after its commit, straight from
   `task_adhoc` because `\core\task\manager::delete_adhoc_task()` does not exist on 4.5. A running task
   is left alone. Never widen the scan to "every competency that no longer exists": restrictions that a
