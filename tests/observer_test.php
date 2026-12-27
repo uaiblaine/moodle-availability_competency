@@ -556,8 +556,8 @@ final class observer_test extends \advanced_testcase {
         $structure = \core_availability\tree::get_root_json([$this->get_competency_json($competency)]);
         $this->set_availability($page->cmid, $course->id, $structure);
         $this->set_availability($controlpage->cmid, $course->id, $structure);
-        // Spelt as no encoder would spell it, so that writing it back would show.
-        $saved = '{"op": "&", "c": [{"type": "date", "d": ">=", "t": 2000000000}], "showc": [true]}';
+        $date = \availability_date\condition::get_json('>=', 2000000000);
+        $saved = json_encode(\core_availability\tree::get_root_json([$date]));
 
         $observer = $this->get_racing_observer((int)$page->cmid, $saved);
         $changes = $observer::remove_competencies_from_availability([$competency]);
@@ -619,11 +619,12 @@ final class observer_test extends \advanced_testcase {
     }
 
     /**
-     * No statement of the cleanup compares a restriction with =, which Oracle refuses for a text column.
+     * The statements of the cleanup lock an item before reading its restriction, and compare no restriction with =.
      *
-     * Moodle 4.5 supports Oracle, and no pipeline of this plugin runs on it.
+     * Read before the lock, the restriction could be older than one another request saved while the cleanup waited
+     * for it. And Oracle, which Moodle 4.5 supports and no pipeline of this plugin runs on, refuses = on a text column.
      */
-    public function test_the_cleanup_compares_no_text_column(): void {
+    public function test_the_statements_of_the_cleanup(): void {
         global $DB;
 
         $generator = $this->getDataGenerator();
@@ -640,7 +641,10 @@ final class observer_test extends \advanced_testcase {
         $statements = ob_get_clean();
 
         $this->assertNull($this->get_availability($page->cmid));
-        $this->assertMatchesRegularExpression('/^UPDATE \S*course_modules\S* SET availability\b/m', $statements, 'Precondition.');
+        $lock = '^UPDATE \S*course_modules\S* SET course = course\b';
+        $read = '^SELECT availability\b';
+        $write = '^UPDATE \S*course_modules\S* SET availability\b';
+        $this->assertMatchesRegularExpression("/{$lock}.*{$read}.*{$write}/ms", $statements);
         $this->assertDoesNotMatchRegularExpression('/\bWHERE\b.*\bavailability\b(\s+COLLATE\s+\S+)?\s*(=|<>)/i', $statements);
     }
 

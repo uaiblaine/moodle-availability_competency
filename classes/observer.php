@@ -131,11 +131,8 @@ class observer {
             return null;
         }
 
-        $before = static::lock_availability($table, (int)$record->id);
-        if (!$before) {
-            // Somebody else removed the restriction, or the item itself, since the scan read it.
-            return null;
-        }
+        // Empty, which needs no change either, when somebody else removed the restriction or the item since the scan.
+        $before = (string)static::lock_availability($table, (int)$record->id);
         $after = self::remove_competencies_from_json($before, $competencyids);
         if ($after === $before) {
             return null;

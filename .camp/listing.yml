@@ -14,8 +14,8 @@ description: |
     evidence of prior learning it came from.
   - **Ratings are read as stored**: a rating keeps counting after the competency is unlinked,
     the course is moved or competencies are disabled; a deleted competency counts as not proficient.
-  - **Backup and restore** remap the competency through core's competency mapping, and the restore
-    log names each activity or section whose competency could not be mapped.
+  - **Backup and restore** remap the competency through core's competency mapping. When a course comes
+    from another site, the restore log warns about each item whose competency could not be mapped.
   - **Optional cleanup**: the setting "Clean up restrictions on competency deletion" (off by
     default) queues an ad hoc task that removes conditions that can never be met again.
   - **Command line report** (`cli/report_conditions.php`, read-only) lists restrictions whose
