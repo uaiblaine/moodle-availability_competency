@@ -32,8 +32,8 @@ belong to core competencies.
   static caches. `competency_deleted` queues one adhoc task per competency, only when the
   cleanup setting is on; the first task to run takes over the ones waiting, rewrites
   `availability` in every module and section of the site that holds a condition on one of the
-  deleted competencies, and logs each previous value. Core has no lock on a restriction, so each
-  write only replaces the value it was worked out from, and starts again from a newer one.
+  deleted competencies, and logs each previous value. Core has no lock on a restriction, so the
+  cleanup locks the item's row, reads its restriction again and replaces that one.
 - `cli/report_conditions.php` is a read-only report of restrictions that name no usable
   competency; it takes no user input beyond `--problem`.
 - A restriction message names the competency by its short name, HTML-safe, to anyone the

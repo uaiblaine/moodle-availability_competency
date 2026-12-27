@@ -472,14 +472,11 @@ final class observer_test extends \advanced_testcase {
     /**
      * A restriction saved while the cleanup runs is kept, and the deleted competency goes from it as well.
      *
-     * The saved restriction differs from the one the scan read by an added date or only by the case of a value,
-     * which MariaDB's default collation takes for no difference.
-     *
-     * @dataProvider concurrent_restriction_provider
-     * @param \stdClass $read The condition beside the competency when the cleanup reads the item.
-     * @param \stdClass $saved The condition beside the competency in the restriction saved before the cleanup writes.
+     * The log's record of the previous restriction is the saved one, which is the one that was replaced.
      */
-    public function test_a_restriction_saved_during_the_cleanup_is_kept(\stdClass $read, \stdClass $saved): void {
+    public function test_a_restriction_saved_during_the_cleanup_is_kept(): void {
+        $read = \availability_date\condition::get_json('>=', 1900000000);
+        $saved = \availability_date\condition::get_json('>=', 2000000000);
         $generator = $this->getDataGenerator();
         $course = $generator->create_course();
         $page = $generator->create_module('page', ['course' => $course->id]);
@@ -490,10 +487,10 @@ final class observer_test extends \advanced_testcase {
         $this->set_availability($page->cmid, $course->id, $before);
         $this->set_availability($controlpage->cmid, $course->id, $before);
 
-        $observer = $this->get_racing_observer((int)$page->cmid, [json_encode($concurrent)]);
+        $observer = $this->get_racing_observer((int)$page->cmid, json_encode($concurrent));
         $changes = $observer::remove_competencies_from_availability([$competency->competencyid]);
 
-        $this->assertSame([], $observer::$saves, 'Precondition: the other save happened.');
+        $this->assertSame(0, $observer::$cmid, 'Precondition: the other save happened.');
         $this->assertSame(
             json_encode(\core_availability\tree::get_root_json([$saved])),
             $this->get_availability($page->cmid)
@@ -503,33 +500,21 @@ final class observer_test extends \advanced_testcase {
             json_encode(\core_availability\tree::get_root_json([$read])),
             $this->get_availability($controlpage->cmid)
         );
-        // The log's record of the previous restriction is the one that was replaced; the scan has no fixed order.
-        $replaced = array_column($changes, 'before', 'id');
-        ksort($replaced);
         $this->assertSame(
             [(int)$page->cmid => json_encode($concurrent), (int)$controlpage->cmid => json_encode($before)],
-            $replaced
+            array_column($changes, 'before', 'id')
         );
-        $this->assertSame([false, false], array_column($changes, 'left'));
-    }
-
-    /**
-     * What a restriction holds beside the deleted competency when it is read, and in the one saved meanwhile.
-     *
-     * @return array
-     */
-    public static function concurrent_restriction_provider(): array {
-        $profile = fn(string $city): \stdClass => (object)['type' => 'profile', 'sf' => 'city', 'op' => 'isequalto', 'v' => $city];
-        return [
-            'another condition' => [$profile('Recife'), \availability_date\condition::get_json('>=', 2000000000)],
-            'only the case of a value' => [$profile('recife'), $profile('RECIFE')],
-        ];
     }
 
     /**
      * A restriction or an item removed while the cleanup runs is not brought back, and is not reported as changed.
+     *
+     * @dataProvider removal_provider
+     * @param string|null|false $save What the racing observer does to the item: null for no restriction, false to delete it.
      */
-    public function test_a_restriction_removed_during_the_cleanup_stays_removed(): void {
+    public function test_a_restriction_removed_during_the_cleanup_stays_removed($save): void {
+        global $DB;
+
         $generator = $this->getDataGenerator();
         $course = $generator->create_course();
         $page = $generator->create_module('page', ['course' => $course->id]);
@@ -540,38 +525,151 @@ final class observer_test extends \advanced_testcase {
         $this->set_availability($page->cmid, $course->id, $structure);
         $this->set_availability($controlpage->cmid, $course->id, $structure);
 
-        $observer = $this->get_racing_observer((int)$page->cmid, [null]);
+        $observer = $this->get_racing_observer((int)$page->cmid, $save);
         $changes = $observer::remove_competencies_from_availability([$competency->competencyid]);
 
-        $this->assertNull($this->get_availability($page->cmid));
+        $this->assertSame($save, $DB->get_field('course_modules', 'availability', ['id' => $page->cmid]));
         $this->assertSame([(int)$controlpage->cmid], array_column($changes, 'id'));
     }
 
     /**
-     * An item somebody else changes at every attempt is left with their restriction, and reported as left.
+     * What somebody may remove while the cleanup runs, as the database then answers for the item's restriction.
+     *
+     * @return array
      */
-    public function test_an_item_that_keeps_changing_is_left_and_reported(): void {
+    public static function removal_provider(): array {
+        return [
+            'the restriction' => [null],
+            'the item' => [false],
+        ];
+    }
+
+    /**
+     * A restriction saved without the deleted competency while the cleanup runs is left alone and not reported.
+     */
+    public function test_a_restriction_saved_without_the_competency_is_left_alone(): void {
         $generator = $this->getDataGenerator();
         $course = $generator->create_course();
         $page = $generator->create_module('page', ['course' => $course->id]);
-        $competency = $this->get_competency_json($this->create_competency());
-        $saves = [];
-        foreach ([2000000000, 2000000001, 2000000002, 2000000003] as $time) {
-            $date = \availability_date\condition::get_json('>=', $time);
-            $saves[] = json_encode(\core_availability\tree::get_root_json([$competency, $date]));
+        $controlpage = $generator->create_module('page', ['course' => $course->id]);
+        $competency = $this->create_competency();
+        $structure = \core_availability\tree::get_root_json([$this->get_competency_json($competency)]);
+        $this->set_availability($page->cmid, $course->id, $structure);
+        $this->set_availability($controlpage->cmid, $course->id, $structure);
+        $date = \availability_date\condition::get_json('>=', 2000000000);
+        $saved = json_encode(\core_availability\tree::get_root_json([$date]));
+
+        $observer = $this->get_racing_observer((int)$page->cmid, $saved);
+        $changes = $observer::remove_competencies_from_availability([$competency]);
+
+        $this->assertSame($saved, $this->get_availability($page->cmid));
+        $this->assertSame([(int)$controlpage->cmid], array_column($changes, 'id'));
+    }
+
+    /**
+     * Nobody can save another restriction between the moment the cleanup reads an item's and the moment it replaces it.
+     *
+     * Shown with a second connection to the database, as another request has. How long it waits for a lock is
+     * set in each database's own words, so the test knows the two families this plugin is tested on. An item that
+     * needs no change is never locked.
+     */
+    public function test_an_item_is_locked_while_its_restriction_is_replaced(): void {
+        global $DB;
+
+        $timeouts = [
+            'postgres' => "SET lock_timeout = '500ms'",
+            'mysql' => 'SET SESSION innodb_lock_wait_timeout = 1',
+        ];
+        if (!isset($timeouts[$DB->get_dbfamily()])) {
+            $this->markTestSkipped('The lock timeout of this database is not known here.');
         }
-        $this->set_availability($page->cmid, $course->id, json_decode(array_shift($saves)));
+        // The other connection only sees what is committed.
+        $this->preventResetByRollback();
 
-        $observer = $this->get_racing_observer((int)$page->cmid, $saves);
-        $changes = $observer::remove_competencies_from_availability([$competency->competencyid]);
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $page = $generator->create_module('page', ['course' => $course->id]);
+        $competency = $this->create_competency();
+        $structure = \core_availability\tree::get_root_json([$this->get_competency_json($competency)]);
+        $this->set_availability($page->cmid, $course->id, $structure);
+        $otherpage = $generator->create_module('page', ['course' => $course->id]);
+        $structure = \core_availability\tree::get_root_json([$this->get_competency_json($this->create_competency())]);
+        $this->set_availability($otherpage->cmid, $course->id, $structure);
 
-        $this->assertSame($saves[2], $this->get_availability($page->cmid));
-        $this->assertSame([true], array_column($changes, 'left'));
+        $config = $DB->export_dbconfig();
+        $other = \moodle_database::get_driver_instance($config->dbtype, $config->dblibrary);
+        $other->connect(
+            $config->dbhost,
+            $config->dbuser,
+            $config->dbpass,
+            $config->dbname,
+            $config->prefix,
+            $config->dboptions ?? []
+        );
+        $other->execute($timeouts[$DB->get_dbfamily()]);
 
-        // Control: with nobody saving, the next cleanup removes the condition.
-        $changes = observer::remove_competencies_from_availability([$competency->competencyid]);
-        $this->assertSame([false], array_column($changes, 'left'));
-        $this->assertStringNotContainsString('"competency"', $this->get_availability($page->cmid));
+        $observer = $this->get_observer_with_another_connection($other);
+        $observer::remove_competencies_from_availability([$competency]);
+
+        $this->assertSame([(int)$page->cmid => 'refused'], $observer::$outcomes);
+        $this->assertNull($this->get_availability($page->cmid));
+        // Control: once the cleanup has committed, the same save goes through.
+        $this->assertSame('saved', $observer::save_from_the_other_connection('course_modules', (int)$page->cmid));
+        $other->dispose();
+    }
+
+    /**
+     * The statements of the cleanup lock an item before reading its restriction, and compare no restriction with =.
+     *
+     * Read before the lock, the restriction could be older than one another request saved while the cleanup waited
+     * for it. And Oracle, which Moodle 4.5 supports and no pipeline of this plugin runs on, refuses = on a text column.
+     */
+    public function test_the_statements_of_the_cleanup(): void {
+        global $DB;
+
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $page = $generator->create_module('page', ['course' => $course->id]);
+        $competency = $this->create_competency();
+        $structure = \core_availability\tree::get_root_json([$this->get_competency_json($competency)]);
+        $this->set_availability($page->cmid, $course->id, $structure);
+
+        ob_start();
+        $DB->set_debug(true);
+        observer::remove_competencies_from_availability([$competency]);
+        $DB->set_debug(false);
+        $statements = ob_get_clean();
+
+        $this->assertNull($this->get_availability($page->cmid));
+        $lock = '^UPDATE \S*course_modules\S* SET course = course\b';
+        $read = '^SELECT availability\b';
+        $write = '^UPDATE \S*course_modules\S* SET availability\b';
+        $this->assertMatchesRegularExpression("/{$lock}.*{$read}.*{$write}/ms", $statements);
+        $this->assertDoesNotMatchRegularExpression('/\bWHERE\b.*\bavailability\b(\s+COLLATE\s+\S+)?\s*(=|<>)/i', $statements);
+    }
+
+    /**
+     * The cleanup goes through the items in the order of their IDs, whatever order the database holds them in.
+     *
+     * Two cleanups may run at once, and each keeps the items it changed locked until it ends.
+     */
+    public function test_items_are_cleaned_in_the_order_of_their_ids(): void {
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $competency = $this->create_competency();
+        $structure = \core_availability\tree::get_root_json([$this->get_competency_json($competency)]);
+        $cmids = [];
+        for ($i = 0; $i < 3; $i++) {
+            $cmids[] = (int)$generator->create_module('page', ['course' => $course->id])->cmid;
+        }
+        // PostgreSQL moves a row that is updated behind the others.
+        foreach (array_reverse($cmids) as $cmid) {
+            $this->set_availability($cmid, $course->id, $structure);
+        }
+
+        $changes = observer::remove_competencies_from_availability([$competency]);
+
+        $this->assertSame($cmids, array_column($changes, 'id'));
     }
 
     /**
@@ -630,31 +728,78 @@ final class observer_test extends \advanced_testcase {
     }
 
     /**
-     * An observer whose cleanup finds that somebody else saved an item's restriction right before each of its writes.
+     * An observer whose cleanup finds that somebody else saved an item's restriction after the scan read it.
      *
      * @param int $cmid The course module somebody else saves.
-     * @param array $saves The availability JSON they save before each write, in order; null for no restriction.
+     * @param string|null|false $save The availability JSON they save; null for no restriction, false to delete the item.
      * @return observer
      */
-    protected function get_racing_observer(int $cmid, array $saves): observer {
+    protected function get_racing_observer(int $cmid, $save): observer {
         $observer = new class extends observer {
             /** @var int The course module somebody else saves. */
             public static $cmid = 0;
 
-            /** @var array What is still to be saved. */
-            public static $saves = [];
+            /** @var string|null|false What they save. */
+            public static $save = null;
 
             #[\Override]
-            protected static function replace_availability(string $table, int $id, string $before, ?string $after) {
+            protected static function lock_availability(string $table, int $id) {
                 global $DB;
-                if ($table === 'course_modules' && $id === self::$cmid && self::$saves) {
-                    $DB->set_field($table, 'availability', array_shift(self::$saves), ['id' => $id]);
+                if ($table === 'course_modules' && $id === self::$cmid) {
+                    self::$cmid = 0;
+                    if (self::$save === false) {
+                        $DB->delete_records($table, ['id' => $id]);
+                    } else {
+                        $DB->set_field($table, 'availability', self::$save, ['id' => $id]);
+                    }
                 }
-                return parent::replace_availability($table, $id, $before, $after);
+                return parent::lock_availability($table, $id);
             }
         };
         $observer::$cmid = $cmid;
-        $observer::$saves = $saves;
+        $observer::$save = $save;
+        return $observer;
+    }
+
+    /**
+     * An observer whose cleanup sees another connection try to save each item right after reading its restriction.
+     *
+     * @param \moodle_database $connection The other connection, which gives up waiting for a lock.
+     * @return observer
+     */
+    protected function get_observer_with_another_connection(\moodle_database $connection): observer {
+        $observer = new class extends observer {
+            /** @var \moodle_database|null The other connection. */
+            public static $connection = null;
+
+            /** @var string[] What became of each save, by the ID of the item. */
+            public static $outcomes = [];
+
+            #[\Override]
+            protected static function lock_availability(string $table, int $id) {
+                $availability = parent::lock_availability($table, $id);
+                self::$outcomes[$id] = self::save_from_the_other_connection($table, $id);
+                return $availability;
+            }
+
+            /**
+             * Saves a restriction from the other connection.
+             *
+             * @param string $table The item's table.
+             * @param int $id The item's ID.
+             * @return string 'saved', or 'refused' when it gave up waiting for the lock.
+             */
+            public static function save_from_the_other_connection(string $table, int $id): string {
+                try {
+                    self::$connection->set_field($table, 'availability', '{"op":"&","c":[],"showc":[]}', ['id' => $id]);
+                } catch (\dml_write_exception $exception) {
+                    return 'refused';
+                }
+                return 'saved';
+            }
+        };
+        $observer::$connection = $connection;
+        $observer::$outcomes = [];
         return $observer;
     }
 

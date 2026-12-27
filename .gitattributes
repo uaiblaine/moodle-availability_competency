@@ -17,7 +17,8 @@
 /.stylelintrc.json    export-ignore
 /CLAUDE.md            export-ignore
 /docs                 export-ignore
-/phpcs.xml            export-ignore
+/phpcs.xml.dist       export-ignore
+/phpunit.xml.dist     export-ignore
 /.mdlshield          export-ignore
 /mutations           export-ignore
 /.camp                export-ignore

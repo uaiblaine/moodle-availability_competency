@@ -67,19 +67,13 @@ class remove_deleted_competency extends \core\task\adhoc_task {
         $competencyids = array_values(array_unique($competencyids));
         mtrace('Removing the restrictions on deleted competencies: ' . implode(', ', $competencyids) . '.');
 
-        $changed = 0;
-        foreach (\availability_competency\observer::remove_competencies_from_availability($competencyids) as $change) {
-            if ($change->left) {
-                mtrace("left {$change->table} id {$change->id} in course {$change->courseid} as it is: it kept being"
-                    . ' changed by somebody else. The report cli/report_conditions.php lists it.');
-                continue;
-            }
-            $changed++;
+        $changes = \availability_competency\observer::remove_competencies_from_availability($competencyids);
+        foreach ($changes as $change) {
             mtrace("changed {$change->table} id {$change->id} in course {$change->courseid}.");
             mtrace('  Previous availability: ' . $change->before);
             mtrace('  New availability: ' . ($change->after ?? 'none'));
         }
-        mtrace("{$changed} item(s) changed.");
+        mtrace(count($changes) . ' item(s) changed.');
 
         // Their work is committed. As core completes a task: \core\task\manager::delete_adhoc_task() is newer than 4.5.
         if ($waiting) {

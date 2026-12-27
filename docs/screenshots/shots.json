@@ -25,7 +25,9 @@
     "url": "/course/view.php?id=183",
     "caption": "The course page for a learner with no rating yet: both restricted assignments show what they still require",
     "camp": true,
-    "viewport": "1440x1300"
+    "viewport": "1440x1300",
+    "clip": ".course-content",
+    "pad": 16
   },
   {
     "name": "student-open",
@@ -34,6 +36,8 @@
     "url": "/course/view.php?id=183",
     "caption": "The same page for a learner rated proficient in Source evaluation: that assignment is open",
     "camp": true,
-    "viewport": "1440x1300"
+    "viewport": "1440x1300",
+    "clip": ".course-content",
+    "pad": 16
   }
 ]
